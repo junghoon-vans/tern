@@ -419,6 +419,10 @@
 		&:active {
 			background: var(--fill-2);
 		}
+		&.pull-armed {
+			color: var(--t1);
+			background: var(--fill-3);
+		}
 		&:focus-visible {
 			box-shadow:
 				0 0 0 1px var(--accent),

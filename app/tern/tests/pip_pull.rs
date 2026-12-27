@@ -55,11 +55,23 @@ fn phone_pip_edge_tab_restores_by_pull_or_tap() {
 			touch(&mut session, "up", x + dx, y + dy);
 			assert_eq!(run(&mut session, "state")["pips"][0]["stashed"], side);
 		}
+		// The host may send the travel only on the final release.
+		touch(&mut session, "down", x, y);
+		touch(&mut session, "up", x, y + 20.0);
+		assert_eq!(run(&mut session, "state")["pips"][0]["stashed"], side);
+
 		touch(&mut session, "down", x, y);
 		touch(&mut session, "move", x + inward * 70.0, y);
+		assert_eq!(run(&mut session, "state")["pips"][0]["stashed"], side);
+		let armed = run(&mut session, "dump .tn-pip-tab.pull-armed");
+		assert_eq!(armed["elements"].as_array().expect("edge tabs").len(), 1);
 		run(&mut session, "touch cancel 1");
 		assert_eq!(run(&mut session, "state")["pips"][0]["stashed"], side);
+		let canceled = run(&mut session, "dump .tn-pip-tab.pull-armed");
+		assert_eq!(canceled["elements"].as_array().map(Vec::len), Some(0));
+
 		touch(&mut session, "down", x, y);
+		run(&mut session, "wait 950");
 		touch(&mut session, "move", x + inward * 70.0, y);
 		touch(&mut session, "up", x + inward * 70.0, y);
 		assert!(

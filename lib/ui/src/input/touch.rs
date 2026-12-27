@@ -830,6 +830,15 @@ pub(super) fn up(doc: &mut Document, hit: Option<NodeId>, p: PointerInput) -> bo
 	}
 	let hit = contact.edge.map_or(hit, |e| e.below(doc, hit, p.pos));
 	let mode = doc.input.touch.mode.clone();
+	// A host may send the final position on lift without a preceding move.
+	// Still dispatch PointerUp, but suppress the click as a move would.
+	if let Mode::Press { id: pressing, start } = &mode
+		&& *pressing == id
+		&& (*start - p.pos).length() > doc.host.tuning.touch_slop
+		&& owns_press(doc, id)
+	{
+		doc.deny_click();
+	}
 	match mode {
 		Mode::Press { id: pressing, .. } | Mode::Held { id: pressing } if pressing == id => {
 			let selected = doc.input.touch.select;

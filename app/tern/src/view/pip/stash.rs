@@ -3,14 +3,22 @@
 
 use stencil_i18n::tr;
 use stencil_icons::AnyIcon;
-use stencil_ui::{Pointer, PointerType};
+use stencil_ui::PointerType;
 
 use super::*;
 
 /// A finger that started on a stashed card's edge tab.
 struct Pull {
-	pointer: Pointer,
+	pointer: u32,
 	start:   Vec2,
+}
+
+impl Pull {
+	fn armed(&self, ev: &Event, right: bool) -> bool {
+		let delta = Vec2::new(ev.x, ev.y) - self.start;
+		let inward = if right { -delta.x } else { delta.x };
+		inward >= 32.0 && inward > delta.y.abs()
+	}
 }
 
 /// A stash tab stays attached to its pane when neighboring cards move.
@@ -30,29 +38,38 @@ pub(super) fn sync_tabs(app: &mut Tern, tabs: &[Stashed], prev: &[Placed]) {
 		let glyph = pane.map_or_else(|| Icon::Terminal.any(), crate::session::Pane::icon);
 		let alert = pane.is_some_and(|p| p.signals.alert.is_some());
 		let chev = if right { Icon::Back } else { Icon::ChevR };
+		let armed = doc.has_class(node, "pull-armed");
 		ui!(patch doc, node =>
-			<button class="tn-pip-tab on" class:r={right} class:arrive={fresh}
+			<button class="tn-pip-tab on" class:r={right} class:arrive={fresh} class:pull-armed={armed}
 				title={tr!("blocks.pip.show_name_shortcut", name = &name, shortcut = Command::PipStashAll.shortcut())}
 				aria-label={tr!("blocks.pip.show_name", name = stencil_i18n::Arg::display(&name))}
 				on:pointerdown={|doc, ev| {
 					ev.stop();
-					if ev.pointer.kind == PointerType::Touch
+					if ev.button == PointerButton::Primary
+						&& ev.pointer.kind == PointerType::Touch
 						&& doc.closest(ev.current, "html.tn-phone").is_some()
 						&& doc.state::<Pull>(ev.current).is_none()
 					{
 						doc.set_state(ev.current, Pull {
-							pointer: ev.pointer,
+							pointer: ev.pointer.id,
 							start: Vec2::new(ev.x, ev.y),
 						});
 						doc.set_pointer_capture(ev.current);
 					}
 				}}
+				on:pointermove={move |doc, ev| {
+					if let Some(pull) = doc.state::<Pull>(ev.current).filter(|p| p.pointer == ev.pointer.id) {
+						doc.toggle_class(ev.current, "pull-armed", pull.armed(ev, right));
+					}
+				}}
 				on:pointerup={move |doc, ev| {
+					// A long press opens context menus via a secondary click
+					// on the same pointer. Only the finger's lift ends this pull.
+					if ev.button != PointerButton::Primary {
+						return;
+					}
 					let Some(pull) = end_pull(doc, ev) else { return };
-					let delta = Vec2::new(ev.x, ev.y) - pull.start;
-					let inward = if right { -delta.x } else { delta.x };
-					if inward >= 32.0 && inward > delta.y.abs() {
-						doc.deny_click();
+					if pull.armed(ev, right) {
 						ev.stop();
 						super::super::defer(doc, move |app| unstash(app, id));
 					}
@@ -85,9 +102,10 @@ pub(super) fn sync_tabs(app: &mut Tern, tabs: &[Stashed], prev: &[Placed]) {
 }
 
 fn end_pull(doc: &mut Document, ev: &Event) -> Option<Pull> {
-	if doc.state::<Pull>(ev.current)?.pointer.id != ev.pointer.id {
+	if doc.state::<Pull>(ev.current)?.pointer != ev.pointer.id {
 		return None;
 	}
+	doc.remove_class(ev.current, "pull-armed");
 	doc.take_state::<Pull>(ev.current)
 }
 

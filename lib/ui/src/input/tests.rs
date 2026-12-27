@@ -5907,6 +5907,24 @@ fn a_touch_pan_stops_at_a_scroller_containing_its_axis_and_stretches_there() {
 }
 
 #[test]
+fn touch_release_past_slop_without_a_move_does_not_click() {
+	let mut app = app();
+	let body = app.ui.body();
+	let button = el(&mut app, body, Tag::Button);
+	log_presses(&mut app, button);
+	let slop = tuning().touch_slop;
+
+	send(&mut app, touch_down(1, 5.0, 5.0), Some(button));
+	send(&mut app, touch_up(1, 5.0, 5.0 + slop + 1.0), Some(button));
+	assert_eq!(app.log, ["down", "up"], "the release still reaches the button");
+
+	app.log.clear();
+	send(&mut app, touch_down(1, 5.0, 5.0), Some(button));
+	send(&mut app, touch_up(1, 5.0, 5.0 + slop / 2.0), Some(button));
+	assert_eq!(app.log, ["down", "up", "click"], "a nearby lift is still a tap");
+}
+
+#[test]
 fn a_long_press_opens_the_context_menu_instead_of_clicking() {
 	let mut app = app();
 	let body = app.ui.body();
