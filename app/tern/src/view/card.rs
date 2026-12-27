@@ -157,7 +157,12 @@ pub fn interactions(ui: &mut Document, root: NodeId, id: u64, hooks: Interaction
 			let guest = doc.has_class(root, "pip-guest");
 			match kind {
 				EventKind::PointerDown => {
-					if !guest && !doc.has_class(root, "pip-glance") {
+					// The phone's pane header handles the drag; the body
+					// keeps its own touch input, including scroll gestures.
+					if !guest
+						&& (!doc.has_class(root, "pip-glance")
+							|| doc.closest(root, "html.tn-phone").is_some())
+					{
 						return;
 					}
 					ev.stop();

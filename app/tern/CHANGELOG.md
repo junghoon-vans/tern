@@ -138,6 +138,7 @@ versions (`src/changelog.rs`).
 - Samsung phones could stay at 60 Hz on 120 Hz displays, and Android phones with PowerVR graphics could flash blank areas as the keyboard opened or closed
 - On phones, file controls, the text selection menu, the message bar and long menus could be cut off or have items out of reach
 - Closing a tab with a running program from the phone sidebar could leave the confirmation off screen, with its buttons out of reach
+- Swiping inside a picture-in-picture block on a phone moved the block instead of scrolling its contents; drag the header to move it
 - Touching a scrollbar could bring up the keyboard, tapping near a rename field could close it, and Add host could erase text still being composed
 - Tern could use extra memory while idle by loading pictures from unopened tabs, and take several seconds to resume a remote session when you returned
 - Android silently dropped multiline pastes that needed confirmation, and warning buttons on phones were hard to read in light mode
