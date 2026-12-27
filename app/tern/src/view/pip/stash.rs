@@ -3,8 +3,15 @@
 
 use stencil_i18n::tr;
 use stencil_icons::AnyIcon;
+use stencil_ui::{Pointer, PointerType};
 
 use super::*;
+
+/// A finger that started on a stashed card's edge tab.
+struct Pull {
+	pointer: Pointer,
+	start:   Vec2,
+}
 
 /// A stash tab stays attached to its pane when neighboring cards move.
 pub(super) fn sync_tabs(app: &mut Tern, tabs: &[Stashed], prev: &[Placed]) {
@@ -27,7 +34,31 @@ pub(super) fn sync_tabs(app: &mut Tern, tabs: &[Stashed], prev: &[Placed]) {
 			<button class="tn-pip-tab on" class:r={right} class:arrive={fresh}
 				title={tr!("blocks.pip.show_name_shortcut", name = &name, shortcut = Command::PipStashAll.shortcut())}
 				aria-label={tr!("blocks.pip.show_name", name = stencil_i18n::Arg::display(&name))}
-				on:pointerdown={|_, ev| ev.stop()}
+				on:pointerdown={|doc, ev| {
+					ev.stop();
+					if ev.pointer.kind == PointerType::Touch
+						&& doc.closest(ev.current, "html.tn-phone").is_some()
+						&& doc.state::<Pull>(ev.current).is_none()
+					{
+						doc.set_state(ev.current, Pull {
+							pointer: ev.pointer,
+							start: Vec2::new(ev.x, ev.y),
+						});
+						doc.set_pointer_capture(ev.current);
+					}
+				}}
+				on:pointerup={move |doc, ev| {
+					let Some(pull) = end_pull(doc, ev) else { return };
+					let delta = Vec2::new(ev.x, ev.y) - pull.start;
+					let inward = if right { -delta.x } else { delta.x };
+					if inward >= 32.0 && inward > delta.y.abs() {
+						doc.deny_click();
+						ev.stop();
+						super::super::defer(doc, move |app| unstash(app, id));
+					}
+				}}
+				on:pointercancel={|doc, ev| { end_pull(doc, ev); }}
+				on:lostpointercapture={|doc, ev| { end_pull(doc, ev); }}
 				on:click={move |doc, ev| {
 					ev.stop();
 					super::super::defer(doc, move |app| unstash(app, id));
@@ -51,6 +82,13 @@ pub(super) fn sync_tabs(app: &mut Tern, tabs: &[Stashed], prev: &[Placed]) {
 		},
 		|doc, node, _, t| draw(doc, node, t),
 	);
+}
+
+fn end_pull(doc: &mut Document, ev: &Event) -> Option<Pull> {
+	if doc.state::<Pull>(ev.current)?.pointer.id != ev.pointer.id {
+		return None;
+	}
+	doc.take_state::<Pull>(ev.current)
 }
 
 /// Puts a `+N` chip on each deck's front card.

@@ -32,6 +32,7 @@ mod park_blocks;
 mod park_dodge;
 mod pdf_view;
 mod phone_restart;
+mod pip_pull;
 mod plan_doc;
 mod plugin_load;
 mod plugin_resize;

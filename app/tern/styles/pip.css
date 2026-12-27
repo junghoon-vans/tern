@@ -401,6 +401,9 @@
 		&.on {
 			display: flex;
 		}
+		html.tn-phone & {
+			touch-action: none;
+		}
 		&.arrive {
 			animation: tnPipTab 0.24s var(--out);
 		}
