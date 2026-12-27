@@ -16,17 +16,6 @@ fn boot(name: &str) -> Session<Tern> {
 	session
 		.open(name, std::env::temp_dir().join(format!("stencil-{name}")), viewport, false, "")
 		.expect("Tern boots");
-	for cmd in [
-		"split right",
-		"focus left",
-		"file fixture mdlong",
-		"file wait",
-		"pip float tr",
-		"phone on",
-		"wait 700",
-	] {
-		run(&mut session, cmd);
-	}
 	session
 }
 
@@ -46,6 +35,17 @@ fn touch(session: &mut Session<Tern>, phase: &str, x: f64, y: f64) {
 #[test]
 fn phone_pip_body_scrolls_and_header_drags() {
 	let mut session = boot("phone-pip-scroll");
+	for cmd in [
+		"split right",
+		"focus left",
+		"file fixture mdlong",
+		"file wait",
+		"pip float tr",
+		"phone on",
+		"wait 700",
+	] {
+		run(&mut session, cmd);
+	}
 	let card = run(&mut session, "state")["pips"][0]["rect"].clone();
 	let [x, y, w, h] = rect(&mut session, ".pip .tn-body");
 	let heading = rect(&mut session, ".pip .md h1");
@@ -71,4 +71,32 @@ fn phone_pip_body_scrolls_and_header_drags() {
 		"the header still moves the card"
 	);
 	run(&mut session, "touch cancel 1");
+}
+
+#[test]
+fn tapping_an_exposed_phone_pip_deck_edge_fans_out_the_cards() {
+	let mut session = boot("phone-pip-deck");
+	for _ in 0..5 {
+		run(&mut session, "pip new tr about:blank");
+	}
+	for cmd in ["phone on", "wait 700", "click 70 500", "wait 700"] {
+		run(&mut session, cmd);
+	}
+	let [x, y, w, h] = rect(&mut session, ".pip-peek");
+	let x = x + w / 2.0;
+	let y = y + h - 12.0;
+	let hit = run(&mut session, &format!("pick {x:.0} {y:.0}"));
+	assert!(
+		hit["path"]
+			.as_str()
+			.is_some_and(|path| path.ends_with(".pip-peek")),
+		"the tap starts on an exposed edge: {hit}"
+	);
+	touch(&mut session, "down", x, y);
+	touch(&mut session, "up", x, y);
+
+	let state = run(&mut session, "state");
+	let cards = state["pips"].as_array().expect("PiP deck");
+	assert_eq!(cards.len(), 5);
+	assert!(cards.iter().all(|card| card["deck"] == "whole"), "the deck fans out: {cards:?}");
 }

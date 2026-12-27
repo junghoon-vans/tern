@@ -17,7 +17,7 @@ versions (`src/changelog.rs`).
 
 #### iOS & Android
 
-- Swiping inside a picture-in-picture block on a phone moved the block instead of scrolling its contents; drag the header to move it
+- Swiping inside an interactive picture-in-picture block on a phone moved the block instead of scrolling its contents; drag the header to move it
 
 ## 1.0.5
 
