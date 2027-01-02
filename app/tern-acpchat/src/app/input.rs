@@ -447,6 +447,15 @@ impl App {
 
 	/// A Tern event no handler took.
 	fn tern_event(&mut self, ui: &mut Ui, event: &wire::Event) {
+		if let wire::Event::Unknown(event) = event
+			&& event.get("ev").and_then(Value::as_str) == Some(crate::tracked::SEND)
+		{
+			if let Ok(submit) = serde_json::from_value(Value::Object(event.clone())) {
+				self.submit_tracked(ui, submit);
+				self.screen.dirty = true;
+			}
+			return;
+		}
 		let wire::Event::Focus(focus) = event else {
 			return;
 		};

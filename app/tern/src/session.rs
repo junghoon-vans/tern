@@ -160,156 +160,159 @@ pub struct Launch {
 /// Everything Tern shows.
 pub struct Session {
 	/// Named sessions, in the order the switcher lists them (never empty).
-	pub spaces:            Vec<Space>,
+	pub spaces:               Vec<Space>,
 	/// The current space's id.
-	pub space:             u64,
+	pub space:                u64,
 	/// Open tabs of every space (may be empty: the panel shows the empty
 	/// state).
-	pub tabs:              Vec<Tab>,
+	pub tabs:                 Vec<Tab>,
 	/// Where the window is and where it was.
-	pub nav:               Nav,
+	pub nav:                  Nav,
 	/// Every pane of every tab.
-	pub panes:             Vec<Pane>,
+	pub panes:                Vec<Pane>,
+	/// Plugin-submitted ACP turns and their recent results in this window.
+	#[cfg(desktop)]
+	pub(crate) tracked_turns: crate::plugins::ops::agents::TrackedTurns,
 	/// Last measured tab area in logical pixels, for automatic placement;
 	/// square until the view first lays out.
-	pub(crate) stage_size: stencil_math::Size,
+	pub(crate) stage_size:    stencil_math::Size,
 	/// Chrome kept by this window, independently of new-window defaults.
-	window_chrome:         WindowChrome,
+	window_chrome:            WindowChrome,
 	/// The restored Files layout should appear without a slide
 	/// ([`Self::take_files_landing`]).
-	files_landing:         bool,
+	files_landing:            bool,
 	/// Preferences.
-	pub settings:          Settings,
+	pub settings:             Settings,
 	/// omp's themes and its choice among them ([`Self::theme`]).
-	pub themes:            crate::themes::Themes,
+	pub themes:               crate::themes::Themes,
 	/// What the session queued for the view ([`Outbox`]).
-	pub out:               Outbox,
+	pub out:                  Outbox,
 	/// [`Settings::notification_filters`], parsed.
-	filters:               NotificationFilters,
+	filters:                  NotificationFilters,
 	/// This machine's daemon as the window knows it ([`LocalDaemon`]).
 	#[cfg(native)]
-	pub daemon:            LocalDaemon,
+	pub daemon:               LocalDaemon,
 	/// The window has key focus.
-	pub window_focused:    bool,
+	pub window_focused:       bool,
 	/// The window shows on screen: not minimized, covered by other windows,
 	/// on another Space or hidden with its app ([`Self::set_window_shown`]).
 	/// Out of sight it draws and shows no pane.
-	window_shown:          bool,
+	window_shown:             bool,
 	/// The window draws a split tab one pane at a time, the focused one, as
 	/// a zoom would (the phone shell; `view::stage::sync` says so): what
 	/// [`Self::drawn`] counts as in sight.
-	pub solo:              bool,
+	pub solo:                 bool,
 	/// How every screen looks and behaves, as told to the daemons ([`Looks`]).
-	looks:                 Looks,
+	looks:                    Looks,
 	/// The built-in lenses every screen here runs, with the ones turned off
 	/// as told to the daemons ([`Settings::lenses_disabled`], applied by
 	/// [`Self::apply_lenses`]).
-	lenses:                tern_lens::Registry,
+	lenses:                   tern_lens::Registry,
 	/// The prompt engine of the panes whose programs run in this process.
-	prompts:               prompt::Prompts,
+	prompts:                  prompt::Prompts,
 	/// Bumped on every change views render.
-	pub version:           u64,
+	pub version:              u64,
 	/// Settings stay in memory (headless sessions).
-	ephemeral:             bool,
+	ephemeral:                bool,
 	/// Watches `settings.json`, whose relay switch the window follows.
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-	relay_switch:          Option<crate::daemon::remote::RelaySwitch>,
+	relay_switch:             Option<crate::daemon::remote::RelaySwitch>,
 	/// The window saves of this process ([`crate::settings::publish`]) its
 	/// settings include: those up to its own last save or the last it took
 	/// on ([`Self::follow_saved`]).
-	saves_seen:            u64,
+	saves_seen:               u64,
 	/// The settings this window loaded, adopted or last queued.
 	#[cfg(native)]
-	preferences:           crate::settings::Preferences,
+	preferences:              crate::settings::Preferences,
 	/// The private home an ephemeral session's programs run in, removed
 	/// with the session ([`stencil_login::home`], [`home_dir`],
 	/// [`scratch_dir`]).
 	#[cfg(unix)]
-	private_home:          Option<Arc<stencil_login::home::Home>>,
+	private_home:             Option<Arc<stencil_login::home::Home>>,
 	/// The window key this window attaches to its hosts' daemons as
 	/// (empty: the first window; [`Self::set_window_key`]).
-	window_key:            String,
+	window_key:               String,
 	/// The live audio calls this window hosts for programs on other
 	/// machines ([`crate::live_audio`]).
 	#[cfg(desktop)]
-	live:                  crate::live_audio::LiveAudio,
+	live:                     crate::live_audio::LiveAudio,
 	/// The machines the spaces run on, this one first ([`hosts`]): each
 	/// with its daemon client and id block.
-	hosts:                 Vec<hosts::Host>,
+	hosts:                    Vec<hosts::Host>,
 	/// How background work wakes the window ([`Wakes`]).
-	wakes:                 Wakes,
+	wakes:                    Wakes,
 	/// Where this window started: where tabs start when no pane has a
 	/// directory to inherit and no start folder is set ([`Self::local_home`]).
-	home:                  PathBuf,
+	home:                     PathBuf,
 	/// The pane of the tab [`Self::new`] opened, until this machine's daemon
 	/// replaces it ([`Self::launch_in`]).
-	fresh:                 Option<u64>,
+	fresh:                    Option<u64>,
 	/// What the launch asked to show ([`Self::launch_in`]): directories and
 	/// the commands to run there (`None`: a new tab's block), for this
 	/// machine's daemon to give tabs when it replaces the fresh one.
-	launch:                Vec<(PathBuf, Option<String>)>,
+	launch:                   Vec<(PathBuf, Option<String>)>,
 	/// State of the random space-name generator (fixed for ephemeral
 	/// sessions, so headless runs name spaces alike).
-	names:                 u64,
+	names:                    u64,
 	/// Redialling this machine's lost daemon, the window size the structure
 	/// keeps, who else is attached to each host ([`attach`]).
-	attached:              attach::Attached,
+	attached:                 attach::Attached,
 	/// What panes did out of sight, newest first ([`crate::inbox`]).
-	pub inbox:             crate::inbox::Inbox,
+	pub inbox:                crate::inbox::Inbox,
 	/// The failed programs it told of ([`exits`]).
-	exits:                 exits::Exits,
+	exits:                    exits::Exits,
 	/// Panes waiting on you drawn over the active tab, front first
 	/// ([`summon`]): this window's alone, never saved.
-	summoned:              Vec<u64>,
+	summoned:                 Vec<u64>,
 	/// The next render plays the power-off over the window's last frame
 	/// ([`crate::view::power_off`]): the current session closed, or the
 	/// daemon went away.
-	pub power_off:         bool,
+	pub power_off:            bool,
 	/// Origin of the surface clock; `None` (ephemeral sessions) keeps it
 	/// at 0 so headless runs stay deterministic.
-	clock_origin:          Option<Instant>,
+	clock_origin:             Option<Instant>,
 	/// The branch and changes of the visible panes' directories
 	/// ([`crate::gitinfo`]).
-	pub git:               crate::gitinfo::GitInfo,
+	pub git:                  crate::gitinfo::GitInfo,
 	/// The side tabs' groups: their folds and the remotes they go by.
-	side_groups:           grouping::SideGroups,
+	side_groups:              grouping::SideGroups,
 	/// File watches of the repositories git views show on this machine
 	/// ([`crate::gitwatch`]).
 	#[cfg(native)]
-	pub gitwatch:          crate::gitwatch::Watches,
+	pub gitwatch:             crate::gitwatch::Watches,
 	/// Local command completions waiting to refresh open repositories.
 	#[cfg(native)]
-	command_refresh:       git::CommandRefresh,
+	command_refresh:          git::CommandRefresh,
 	/// Keeping checkouts' default branches fast-forwarded
 	/// ([`fastforward`]).
 	#[cfg(desktop)]
-	fast_forward:          fastforward::FastForward,
+	fast_forward:             fastforward::FastForward,
 	/// The pull requests of the branches the visible omp chats work on
 	/// ([`crate::pulls`]).
-	pub pulls:             crate::pulls::Pulls,
+	pub pulls:                crate::pulls::Pulls,
 	/// The Files pane's roots, engines and history ([`crate::filetree`]).
-	pub files:             crate::filetree::Files,
+	pub files:                crate::filetree::Files,
 	/// Reviews' comments and reviewed files per repository
 	/// ([`crate::reviews`]).
-	pub reviews:           crate::reviews::Reviews,
+	pub reviews:              crate::reviews::Reviews,
 	/// The repositories git blocks and the Files pane's git tabs show
 	/// ([`git`]).
-	pub repos:             stencil_git::repos::Repos,
+	pub repos:                stencil_git::repos::Repos,
 	/// The ACP agents this machine can open chats with ([`crate::agents`]).
 	#[cfg(desktop)]
-	pub agents:            crate::agents::Agents,
+	pub agents:               crate::agents::Agents,
 	/// Bumped when Tern itself may have made or removed a checkout (a
 	/// local command finished, a clone or init completed), so answers
 	/// cached per directory ([`crate::view::git::focused_root`]) are dropped.
-	checkout_epoch:        u64,
+	checkout_epoch:           u64,
 	/// The window's plugins as the session feeds them ([`PluginState`]).
-	pub plugin:            PluginState,
+	pub plugin:               PluginState,
 	/// This machine's home directory ([`home_dir`]) as the environment
 	/// named it when the session started: [`Self::place`] names every
 	/// shown pane's directory against it each frame, and reading the
 	/// environment takes its lock. Nothing changes it under a running
 	/// session (what sets `HOME` does so before one starts).
-	user_home:             PathBuf,
+	user_home:                PathBuf,
 }
 
 /// What pane `id`'s omp chat shows in its composer bar beside its directory
@@ -820,6 +823,8 @@ impl Session {
 			},
 			lenses: lenses.clone(),
 			prompts: prompt::Prompts::default(),
+			#[cfg(desktop)]
+			tracked_turns: crate::plugins::ops::agents::TrackedTurns::default(),
 			version: 0,
 			ephemeral,
 			#[cfg(any(target_os = "macos", target_os = "linux", windows))]

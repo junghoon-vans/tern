@@ -208,6 +208,93 @@ fn enter_interrupts_a_running_turn_and_a_follow_up_waits_for_it() {
 }
 
 #[test]
+fn tracked_prompt_reports_its_own_reply_without_consuming_the_draft() {
+	use crate::tracked::Outcome;
+	let mut chat = Chat::agy();
+	chat.app.draft.composer.set("unsent draft", None);
+	chat.app.render(&mut chat.ui);
+	let event = json!({
+		"ev": crate::tracked::SEND, "sf": SURFACE, "id": "dock.composer.editor.line.input",
+		"session": "agy:s1", "turn_id": "abcdef0123456789abcdef0123456789", "text": "tracked",
+	});
+	chat
+		.input
+		.send(format!("\x1b_tsp;e;{event}\x1b\\").into_bytes())
+		.expect("terminal");
+	let input = chat
+		.ui
+		.tern
+		.next(Some(Duration::ZERO))
+		.expect("reading terminal")
+		.expect("event");
+	chat.app.input(&mut chat.ui, input);
+	assert_eq!(chat.sent(1), ["session/prompt"]);
+	assert_eq!(chat.app.draft.composer.text, "unsent draft");
+	chat.submit("local follow-up", Delivery::Interrupt);
+	chat.stream("exact reply");
+	chat.answer(Some("tracked"), Ok(json!({"stopReason": "end_turn"})));
+	chat.expect_tracked("abcdef0123456789abcdef0123456789", Outcome::Completed {
+		reply: Some("exact reply".into()),
+	});
+	assert_eq!(chat.sent(2), ["session/prompt"; 2]);
+	chat.answer(Some("local follow-up"), Ok(json!({"stopReason": "end_turn"})));
+	assert_eq!(chat.app.draft.composer.text, "unsent draft");
+
+	for (offset, (id, reply, outcome)) in [
+		(
+			"00000000000000000000000000000001",
+			Ok(json!({"stopReason": "end_turn"})),
+			Outcome::Completed { reply: None },
+		),
+		(
+			"00000000000000000000000000000002",
+			Ok(json!({"stopReason": "cancelled"})),
+			Outcome::Cancelled,
+		),
+		(
+			"00000000000000000000000000000003",
+			Err(RpcError { code: -32603, message: "agent error".into(), data: None }),
+			Outcome::Failed { error: "agent error".into() },
+		),
+	]
+	.into_iter()
+	.enumerate()
+	{
+		let mut event = event.clone();
+		event["turn_id"] = json!(id);
+		chat
+			.input
+			.send(format!("\x1b_tsp;e;{event}\x1b\\").into_bytes())
+			.expect("terminal");
+		let input = chat
+			.ui
+			.tern
+			.next(Some(Duration::ZERO))
+			.expect("reading terminal")
+			.expect("event");
+		chat.app.input(&mut chat.ui, input);
+		let count = offset + 3;
+		assert_eq!(chat.sent(count), vec!["session/prompt"; count]);
+		chat.answer(Some("tracked"), reply);
+		chat.expect_tracked(id, outcome);
+	}
+	let mut event = event;
+	event["session"] = json!("agy:replaced");
+	chat
+		.input
+		.send(format!("\x1b_tsp;e;{event}\x1b\\").into_bytes())
+		.expect("terminal");
+	let input = chat
+		.ui
+		.tern
+		.next(Some(Duration::ZERO))
+		.expect("reading terminal")
+		.expect("event");
+	chat.app.input(&mut chat.ui, input);
+	chat.expect_tracked("abcdef0123456789abcdef0123456789", Outcome::Undelivered);
+}
+
+#[test]
 fn whitespace_only_input_keeps_the_draft_and_running_queue() {
 	for text in ["   ", "\t \n", "\u{a0}\u{2003}"] {
 		for path in ["enter", "ctrl+enter", "native-send"] {
@@ -919,17 +1006,30 @@ fn a_subagents_pictures_upload_once_it_opens_the_latest_first() {
 /// The reply that opens a TSP session.
 const HELLO: &[u8] = b"\x1b_tsp;r;{\"r\":\"hello\",\"v\":1,\"credits\":2}\x1b\\";
 
-/// A terminal that reads what the test queues, Tern's `hello` reply first,
-/// and drops what the chat writes.
-struct Scripted(flume::Receiver<Vec<u8>>);
+/// A terminal that reads what the test queues and records tracked turn reports.
+struct Scripted {
+	input:   flume::Receiver<Vec<u8>>,
+	reports: flume::Sender<String>,
+}
 
 impl tern_sdk::term::Terminal for Scripted {
-	fn write(&mut self, _: &[u8]) -> io::Result<()> {
+	fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+		use stencil_encoding::base64::{Engine as _, STANDARD};
+		if let Some(value) = bytes
+			.strip_prefix(format!("\x1b]1337;SetUserVar={}=", crate::tracked::RESULT).as_bytes())
+			.and_then(|s| s.strip_suffix(b"\x07"))
+		{
+			let decoded = STANDARD.decode(value).expect("base64 report");
+			self
+				.reports
+				.send(String::from_utf8(decoded).expect("report JSON"))
+				.expect("report inbox");
+		}
 		Ok(())
 	}
 
 	fn read(&mut self, buf: &mut [u8], _: Option<Duration>) -> io::Result<Option<usize>> {
-		let Ok(bytes) = self.0.try_recv() else {
+		let Ok(bytes) = self.input.try_recv() else {
 			return Ok(None);
 		};
 		buf[..bytes.len()].copy_from_slice(&bytes);
@@ -986,17 +1086,18 @@ fn collect_text(node: &Node<Msg>, out: &mut String) {
 /// A chat in session `s1` of a [`silent_agent_main`].
 struct Chat {
 	/// The chat.
-	app:    App,
+	app:     App,
 	/// Its TSP side.
-	ui:     Ui,
+	ui:      Ui,
 	/// What the terminal reads next.
-	input:  flume::Sender<Vec<u8>>,
+	input:   flume::Sender<Vec<u8>>,
+	reports: flume::Receiver<String>,
 	/// A wake for each message the chat sends or reads.
-	wakes:  flume::Receiver<()>,
+	wakes:   flume::Receiver<()>,
 	/// Keeps the wakes coming.
-	_watch: traffic::Watch,
+	_watch:  traffic::Watch,
 	/// The chat's folder.
-	_cwd:   tempfile::TempDir,
+	_cwd:    tempfile::TempDir,
 }
 
 impl Chat {
@@ -1088,9 +1189,13 @@ impl Chat {
 		};
 		let (input, typed) = flume::unbounded();
 		input.send(HELLO.to_vec()).expect("the terminal");
-		let mut tern = Session::with_terminal(Scripted(typed), Options::new().record(None))
-			.expect("the handshake")
-			.expect("a TSP session");
+		let (report, reports) = flume::unbounded();
+		let mut tern = Session::with_terminal(
+			Scripted { input: typed, reports: report },
+			Options::new().record(None),
+		)
+		.expect("the handshake")
+		.expect("a TSP session");
 		let sf = tern
 			.open(SurfaceOptions::inline().id(SURFACE))
 			.expect("the surface");
@@ -1106,7 +1211,14 @@ impl Chat {
 		let client = Client::spawn(command, dir.to_owned(), Wake::Channel(woke)).expect("the agent");
 		let watch = client.watch_traffic();
 		app.agent.client = Some(client);
-		Self { app, ui, input, wakes, _watch: watch, _cwd: cwd }
+		Self { app, ui, input, reports, wakes, _watch: watch, _cwd: cwd }
+	}
+
+	fn expect_tracked(&self, id: &str, outcome: crate::tracked::Outcome) {
+		let report = self.reports.try_recv().expect("a tracked report");
+		let report: crate::tracked::Finished<'_> = serde_json::from_str(&report).expect("report");
+		assert_eq!(report.turn_id, id);
+		assert_eq!(report.outcome, outcome);
 	}
 
 	/// The user runs `act` with `value` on node `id`, as Tern reports it.

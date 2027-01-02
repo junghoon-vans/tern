@@ -20,6 +20,7 @@ use crate::{
 	composer::Attachment,
 	model::{self, Entry, Tone, User},
 	osc, prompt,
+	tracked::{self, Outcome},
 	transcript::{Carry, End, now_ms},
 	view::dock::{Delivery, Queued},
 };
@@ -45,6 +46,18 @@ impl Steer {
 		let at = self.before.min(ahead(queue));
 		queue.insert(at, self.prompt);
 	}
+}
+
+fn report_tracked(ui: &mut Ui, turn_id: &str, outcome: Outcome) {
+	let mut report = tracked::Finished { turn_id, outcome };
+	let mut value = serde_json::to_string(&report).expect("tracked result is serializable");
+	// The terminal parser allows a 256 KiB control string including base64.
+	if value.len() > 128 * 1024 {
+		report.outcome =
+			Outcome::Failed { error: "Tracked response exceeds the terminal report limit".into() };
+		value = serde_json::to_string(&report).expect("tracked result is serializable");
+	}
+	ui.raw(&osc::user_var(tracked::RESULT, &value));
 }
 
 /// How many queued prompts go before the follow-ups.
@@ -309,6 +322,16 @@ impl App {
 		if self.command(ui, text) {
 			return;
 		}
+		let delivery = if self
+			.prompts
+			.turn
+			.as_ref()
+			.is_some_and(|turn| turn.tracked.is_some())
+		{
+			Delivery::FollowUp
+		} else {
+			delivery
+		};
 		let prompt = Queued {
 			text: text.to_owned(),
 			attachments: self.draft.composer.take_attachments(),
@@ -325,6 +348,45 @@ impl App {
 			Lane::Queue => enqueue(&mut self.prompts.queue, prompt),
 			Lane::Prompt => self.prompt(ui, prompt),
 		}
+	}
+
+	pub(super) fn submit_tracked(&mut self, ui: &mut Ui, submit: tracked::Submit) {
+		if submit.turn_id.len() != 32 || !submit.turn_id.bytes().all(|byte| byte.is_ascii_hexdigit())
+		{
+			return;
+		}
+		let matches_session = self.session.id.as_ref().is_some_and(|id| {
+			submit
+				.session
+				.split_once(':')
+				.is_some_and(|(agent, session)| {
+					agent == self.launch.agent.id && session == id.0.as_ref()
+				})
+		});
+		let text = submit.text.trim();
+		if !matches_session
+			|| self.agent.client.is_none()
+			|| self.sign_in.signed_out
+			|| !self.gate().drains()
+			|| !self.prompts.queue.is_empty()
+			|| self.screen.child.is_some()
+			|| self.overlays.modal()
+			|| text.is_empty()
+			|| text.starts_with('/')
+		{
+			report_tracked(ui, &submit.turn_id, Outcome::Undelivered);
+			return;
+		}
+		self.prompt_with_tracking(
+			ui,
+			Queued {
+				text:        text.to_owned(),
+				attachments: Vec::new(),
+				delivery:    Delivery::FollowUp,
+				held:        false,
+			},
+			Some(submit.turn_id),
+		);
 	}
 
 	/// Runs `text` when it is a local slash command; false when it goes to
@@ -531,11 +593,21 @@ impl App {
 
 	/// Sends `prompt` as `session/prompt`.
 	fn prompt(&mut self, ui: &mut Ui, prompt: Queued) {
+		self.prompt_with_tracking(ui, prompt, None);
+	}
+
+	fn prompt_with_tracking(&mut self, ui: &mut Ui, prompt: Queued, tracked: Option<String>) {
 		let Some(session) = self.session.id.clone() else {
+			if let Some(id) = tracked {
+				report_tracked(ui, &id, Outcome::Undelivered);
+			}
 			return;
 		};
 		let mut built = self.build(&prompt.text, prompt.attachments);
 		if built.blocks.is_empty() {
+			if let Some(id) = tracked {
+				report_tracked(ui, &id, Outcome::Undelivered);
+			}
 			return;
 		}
 		let mut blocks = self.earlier_messages(&built);
@@ -556,11 +628,12 @@ impl App {
 			.keep_files(request.prompt.into_iter().skip(earlier));
 		self.index_session(None);
 		self.prompts.turn = Some(Turn {
-			started:   Instant::now(),
-			age:       None,
-			stopping:  false,
+			started: Instant::now(),
+			age: None,
+			stopping: false,
 			preempted: false,
-			agent:     false,
+			agent: false,
+			tracked,
 		});
 		ui.raw(osc::BUSY);
 	}
@@ -568,8 +641,25 @@ impl App {
 	/// The turn ended: the transcript closes it, then the queue drains,
 	/// unless a refused steer asked for a sign-in: that is asked for first.
 	pub(super) fn end_turn(&mut self, ui: &mut Ui, end: End) {
-		let preempted = self.prompts.turn.take().is_some_and(|t| t.preempted);
+		let turn = self.prompts.turn.take();
+		let preempted = turn.as_ref().is_some_and(|t| t.preempted);
 		let end = if preempted { preempted_end(end) } else { end };
+		if let Some(id) = turn.and_then(|t| t.tracked) {
+			let outcome = match &end {
+				End::Response(value)
+					if value.get("stopReason").and_then(serde_json::Value::as_str)
+						== Some("cancelled") =>
+				{
+					Outcome::Cancelled
+				},
+				End::Response(_) => {
+					Outcome::Completed { reply: self.transcript.active_assistant_text() }
+				},
+				End::Failed { message, .. } => Outcome::Failed { error: message.clone() },
+				End::Interrupted | End::Preempted(_) => Outcome::Cancelled,
+			};
+			report_tracked(ui, &id, outcome);
+		}
 		let answered = matches!(end, End::Response(_));
 		self.status.settled = Some(settled_of(&end));
 		self.transcript.end_turn(end, now_ms());
@@ -586,6 +676,17 @@ impl App {
 			}
 		}
 		self.drain_queue(ui);
+	}
+
+	pub(super) fn abandon_tracked(&mut self, ui: &mut Ui, error: &str) {
+		if let Some(id) = self
+			.prompts
+			.turn
+			.as_mut()
+			.and_then(|turn| turn.tracked.take())
+		{
+			report_tracked(ui, &id, Outcome::Failed { error: error.to_owned() });
+		}
 	}
 
 	/// Sends the oldest queued prompt once a session exists, no turn runs

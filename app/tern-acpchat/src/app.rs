@@ -479,6 +479,8 @@ struct Turn {
 	/// The agent started it on its own (`_qwencode/start_turn`, or Claude's
 	/// [`ClaudeCycle`]): no prompt answer ends it.
 	agent:     bool,
+	/// The window's id for an independently tracked prompt.
+	tracked:   Option<String>,
 }
 
 /// Which launch-option notices were shown (each once per chat).

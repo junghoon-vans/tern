@@ -465,6 +465,7 @@ impl App {
 			stopping:  false,
 			preempted: false,
 			agent:     true,
+			tracked:   None,
 		});
 		ui.raw(osc::BUSY);
 	}
@@ -606,6 +607,7 @@ impl App {
 			steer.requeue(&mut self.prompts.queue);
 		}
 		self.prompts.claude = ClaudeCycle::default();
+		self.abandon_tracked(ui, "The ACP agent disconnected");
 		if self.prompts.turn.take().is_some() {
 			self.transcript.end_turn(End::Interrupted, now_ms());
 			ui.raw(osc::IDLE);

@@ -35,6 +35,8 @@ mod prompt;
 pub mod quota;
 mod search;
 mod sessions;
+/// The tracked prompt exchange between the Tern window and an ACP chat.
+pub mod tracked;
 mod transcript;
 mod view;
 
