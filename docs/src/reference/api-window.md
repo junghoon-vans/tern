@@ -2252,6 +2252,8 @@ prints the same rows, `tern agents transcript AGENT` an agent's messages, and
   still raise for calls without options. Passing `request_id` requires a
   numeric pane ID or an `Agent` handle and a nonblank string of at most 256
   bytes. The prompt runs in its own turn in an open native ACP chat on desktop.
+  If someone in the chat steers or interrupts that turn, the request reports
+  `"cancelled"` so the caller does not receive a reply to mixed input.
   The pane can hold one such prompt at a time. Both methods reject a prompt
   that exceeds the native ACP transport limit before it enters the queue.
   For other agent targets or slash commands, `try_ask` returns `"unsupported"`

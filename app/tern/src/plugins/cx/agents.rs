@@ -473,7 +473,9 @@ fn read_request_id(opts: Option<&Table>) -> mlua::Result<Option<String>> {
 	{
 		None | Some(Value::Nil) => Ok(None),
 		Some(Value::String(id)) => Ok(Some(id.to_str()?.to_owned())),
-		_ => Err(mlua::Error::runtime("request_id must be a string")),
+		_ => Err(mlua::Error::runtime(
+			stencil_i18n::tr!("cli.plugins_cx_agents.request_id_must_be_string").into_owned(),
+		)),
 	}
 }
 
@@ -484,8 +486,11 @@ fn submit_request(
 	text: &str,
 	opts: &Table,
 ) -> mlua::Result<ops::Admission> {
-	let request_id = read_request_id(Some(opts))?
-		.ok_or_else(|| mlua::Error::runtime("Prompt options require request_id"))?;
+	let request_id = read_request_id(Some(opts))?.ok_or_else(|| {
+		mlua::Error::runtime(
+			stencil_i18n::tr!("cli.plugins_cx_agents.prompt_requires_request_id").into_owned(),
+		)
+	})?;
 	let pane = request_pane(app, spec)?;
 	#[cfg(desktop)]
 	{
@@ -502,9 +507,15 @@ fn submit_request(
 fn request_pane(app: &Tern, spec: Value) -> mlua::Result<u64> {
 	// Request lookups must not follow aliases that can change or disappear.
 	if matches!(&spec, Value::String(_)) {
-		return Err(mlua::Error::runtime("Agent requests require a pane ID or agent handle"));
+		return Err(mlua::Error::runtime(
+			stencil_i18n::tr!("cli.plugins_cx_agents.request_requires_pane_id").into_owned(),
+		));
 	}
-	resolve_id(app, spec)?.ok_or_else(|| mlua::Error::runtime("Agent request pane is missing"))
+	resolve_id(app, spec)?.ok_or_else(|| {
+		mlua::Error::runtime(
+			stencil_i18n::tr!("cli.plugins_cx_agents.request_pane_missing").into_owned(),
+		)
+	})
 }
 
 fn wait_method<'a, M: UserDataMethods<AgentsCx<'a>>>(methods: &mut M) {
@@ -529,14 +540,20 @@ fn wait_method<'a, M: UserDataMethods<AgentsCx<'a>>>(methods: &mut M) {
 					move |app, _| match app.session.requests.result(&key, pane) {
 						Some(Some(result)) => Some(Ok(result)),
 						Some(None) => None,
-						None => Some(Err("Unknown or expired agent request for this pane".into())),
+						None => Some(Err(
+							stencil_i18n::tr!("cli.plugins_cx_agents.request_unknown_or_expired")
+								.into_owned(),
+						)),
 					},
 				);
 			}
 			#[cfg(not(desktop))]
 			{
 				let _ = request_id;
-				return Err(mlua::Error::runtime("Agent request results require desktop Tern"));
+				return Err(mlua::Error::runtime(
+					stencil_i18n::tr!("cli.plugins_cx_agents.request_results_require_desktop")
+						.into_owned(),
+				));
 			}
 		}
 		let id = resolve(&app, spec)?;
@@ -1607,6 +1624,68 @@ pub(crate) mod tests {
 			.expect("one event");
 		let event: Json = serde_json::from_slice(body).expect("event JSON");
 		assert_eq!(event["text"], "small prompt");
+	}
+
+	#[cfg(desktop)]
+	#[test]
+	fn agents_expired_request_ids_do_not_resend() {
+		use stencil_encoding::base64::{Engine as _, STANDARD};
+		use tern_acpchat::prompt_request;
+
+		let caller = Caller::Plugin("test".into());
+		let (_dir, vm) = agent_vm();
+		let lua = vm.lua();
+		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+		let pane = app
+			.session
+			.new_agent(PathBuf::from("/tmp"), "agy".into(), None);
+		let input = fixture_features(&mut app.session, pane, &["send"], true);
+		let report = |session: &mut Session, name: &str, value: &str| {
+			let value = STANDARD.encode(value);
+			feed(session, pane, format!("\x1b]1337;SetUserVar={name}={value}\x07").as_bytes());
+		};
+		report(&mut app.session, "tern_acp_session", "agy:s1");
+		report(&mut app.session, prompt_request::CAPABILITY, "1");
+		lua.globals().set("pane", lua_id(pane)).expect("pane");
+
+		// Admit one more result than the window retains.
+		for n in 0..129 {
+			lua.globals().set("id", n.to_string()).expect("request id");
+			agent_lua(lua, &mut app, &caller, "cx.agents:ask(pane, 'review', {request_id=id})");
+			let wire = std::mem::take(&mut *input.lock());
+			let body = wire
+				.strip_prefix(b"\x1b_tsp;e;")
+				.and_then(|s| s.strip_suffix(b"\x1b\\"))
+				.expect("one prompt event");
+			let event: Json = serde_json::from_slice(body).expect("prompt JSON");
+			let result = json!({"token": event["token"], "status": "completed"});
+			report(&mut app.session, prompt_request::RESULT, &result.to_string());
+			feed(&mut app.session, pane, b"\x1b]9;4;3\x07\x1b]9;4;0\x07");
+			app.session.poll();
+		}
+
+		agent_lua(
+			lua,
+			&mut app,
+			&caller,
+			r"
+			assert(not pcall(cx.agents.ask, cx.agents, pane, 'review', {request_id='0'}))
+			assert(not pcall(cx.agents.try_ask, cx.agents, pane, 'review', {request_id='0'}))
+			expired = cx.agents:wait(pane, {request_id='0', timeout=0})
+			retained = cx.agents:wait(pane, {request_id='1', timeout=0})
+		",
+		);
+		assert!(input.lock().is_empty(), "an expired ID must not send anything");
+		let outcome = |name| {
+			let data: mlua::AnyUserData = lua.globals().get(name).expect("wait");
+			let id = data.borrow::<Awaitable>().expect("awaitable").id;
+			vm.outcome(id).expect("settled wait")
+		};
+		assert!(outcome("expired").is_err());
+		let Ok(mlua::Value::Table(retained)) = outcome("retained") else {
+			panic!("the next result must still be retained");
+		};
+		assert_eq!(retained.get::<String>("status").expect("status"), "completed");
 	}
 
 	#[test]

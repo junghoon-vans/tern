@@ -651,9 +651,9 @@ impl Admission {
 				Err(stencil_i18n::tr!("cli.plugins_ops_agents.agent_has_exited").into_owned())
 			},
 			Self::Gone => Err(stencil_i18n::tr!("cli.plugins_ops_agents.agent_gone").into_owned()),
-			Self::Unsupported => {
-				Err("Agent request IDs require a regular prompt in a native ACP chat on desktop".into())
-			},
+			Self::Unsupported => Err(
+				stencil_i18n::tr!("cli.plugins_ops_agents.request_requires_native_acp").into_owned(),
+			),
 		}
 	}
 }

@@ -3,11 +3,15 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tern_acpchat::prompt_request::{self, Outcome};
 
 use super::{super::Caller, Admission, RequestTarget, admit, exited};
 use crate::{
-	session::{Pane, Session},
+	session::{
+		Pane, Session,
+		hosts::{self, HostRef},
+	},
 	view::Tern,
 };
 
@@ -23,7 +27,7 @@ pub(crate) struct RequestKey {
 impl RequestKey {
 	pub(crate) fn new(caller: &Caller, id: String) -> Result<Self, String> {
 		if id.trim().is_empty() || id.len() > 256 {
-			return Err("Agent request ID must be nonblank and at most 256 bytes".into());
+			return Err(stencil_i18n::tr!("cli.plugins_ops_agents.request_id_invalid").into_owned());
 		}
 		let plugin = match caller {
 			Caller::Plugin(id) => Some(id.clone()),
@@ -34,17 +38,99 @@ impl RequestKey {
 }
 
 struct Request {
-	key:       RequestKey,
-	pane:      u64,
-	prompt:    String,
-	admission: Admission,
+	key:         RequestKey,
+	pane:        u64,
+	prompt_len:  usize,
+	prompt_hash: [u8; 32],
+	admission:   Admission,
 }
 
 struct Active {
 	request:    Request,
 	submission: RequestTarget,
+	remote:     Option<RemoteOrigin>,
 	delivered:  bool,
 	report:     Option<Outcome>,
+}
+
+/// A remote daemon can reuse its pane instance numbers after restarting.
+struct RemoteOrigin {
+	host: HostRef,
+	run:  Option<u64>,
+}
+
+enum Recipient<'a> {
+	AwaitingRemote,
+	Gone,
+	Present(&'a Pane),
+}
+
+impl Active {
+	fn recipient<'a>(&self, session: &'a Session, id: u64) -> Recipient<'a> {
+		let Some(pane) = session.pane(id) else {
+			return Recipient::Gone;
+		};
+		if let Some(remote) = &self.remote {
+			let Some(host) = session.resolve_host(remote.host) else {
+				return Recipient::Gone;
+			};
+			let Some(client) = host.link.client() else {
+				return if self.delivered {
+					Recipient::AwaitingRemote
+				} else {
+					Recipient::Gone
+				};
+			};
+			if let (Some(original), Some(current)) = (remote.run, client.run())
+				&& original != current
+			{
+				return Recipient::Gone;
+			}
+			if self.delivered && pane.terminal_instance() == 0 && client.screen_due(hosts::native(id))
+			{
+				return Recipient::AwaitingRemote;
+			}
+		}
+		if pane.terminal_instance() == self.submission.instance {
+			Recipient::Present(pane)
+		} else {
+			Recipient::Gone
+		}
+	}
+
+	fn lost(&self) -> Outcome {
+		if self.delivered {
+			Outcome::Failed {
+				error: stencil_i18n::tr!("cli.plugins_ops_agents.request_chat_ended").into_owned(),
+			}
+		} else {
+			Outcome::Undelivered
+		}
+	}
+
+	fn result(&self, session: &Session, id: u64) -> Option<Outcome> {
+		let pane = match self.recipient(session, id) {
+			Recipient::AwaitingRemote => return None,
+			Recipient::Gone => return Some(self.lost()),
+			Recipient::Present(pane) => pane,
+		};
+		// A restored screen may have the latest report but no events.
+		if let Some(result) = variable(pane, prompt_request::RESULT)
+			.and_then(|value| matching_report(value, &self.submission.token))
+		{
+			return Some(result);
+		}
+		let live = !exited(pane)
+			&& !pane.hibernated
+			&& pane.acp_session() == Some(self.submission.session.as_str())
+			&& (self.delivered
+				|| pane.agent.prompt.as_ref().is_some_and(|p| {
+					p.request
+						.as_ref()
+						.is_some_and(|target| target.token == self.submission.token)
+				}));
+		(!live).then(|| self.lost())
+	}
 }
 
 /// A pane owns at most one active request. Results outlive their panes.
@@ -120,11 +206,14 @@ pub(crate) fn submit_request(
 	key: RequestKey,
 ) -> Result<Admission, String> {
 	if app.session.requests.expired.contains(&key) {
-		return Err("Agent request ID expired; the request was not resent".into());
+		return Err(stencil_i18n::tr!("cli.plugins_ops_agents.request_id_expired").into_owned());
 	}
 	if let Some((request, _)) = app.session.requests.request(&key) {
-		if request.pane != id || request.prompt != prompt {
-			return Err("Agent request ID already belongs to a different pane or prompt".into());
+		if request.pane != id
+			|| request.prompt_len != prompt.len()
+			|| request.prompt_hash != <[u8; 32]>::from(Sha256::digest(prompt.as_bytes()))
+		{
+			return Err(stencil_i18n::tr!("cli.plugins_ops_agents.request_id_conflict").into_owned());
 		}
 		return Ok(request.admission);
 	}
@@ -149,7 +238,9 @@ pub(crate) fn submit_request(
 		return Ok(Admission::Unsupported);
 	}
 	if !prompt_request::prompt_fits(prompt) {
-		return Err("Agent prompt is too large for the native ACP transport".into());
+		return Err(
+			stencil_i18n::tr!("cli.plugins_ops_agents.request_prompt_too_large").into_owned(),
+		);
 	}
 	if app.session.requests.active.contains_key(&id) {
 		return Ok(Admission::Busy);
@@ -161,13 +252,28 @@ pub(crate) fn submit_request(
 		session:  session.to_owned(),
 		instance: pane.terminal_instance(),
 	};
+	let remote = app
+		.session
+		.host(hosts::host_of(id))
+		.filter(|host| !host.is_local())
+		.map(|host| RemoteOrigin {
+			host: host.instance(),
+			run:  host.link.client().and_then(|client| client.run()),
+		});
 	let admission = admit(app, Some(id), prompt, carly, Some(&submission))?;
 	let delivered = matches!(admission, Admission::Accepted);
 	if matches!(admission, Admission::Accepted | Admission::Queued) {
-		let request = Request { key, pane: id, prompt: prompt.to_owned(), admission };
+		let request = Request {
+			key,
+			pane: id,
+			admission,
+			prompt_len: prompt.len(),
+			prompt_hash: Sha256::digest(prompt.as_bytes()).into(),
+		};
 		app.session.requests.active.insert(id, Active {
 			request,
 			submission,
+			remote,
 			delivered,
 			report: None,
 		});
@@ -182,38 +288,7 @@ pub(super) fn poll(session: &mut Session) -> bool {
 	let mut requests = std::mem::take(&mut session.requests);
 	let mut completed = Vec::new();
 	for (&id, turn) in &mut requests.active {
-		let pane = session
-			.pane(id)
-			.filter(|p| p.terminal_instance() == turn.submission.instance);
-		let result = turn
-			.report
-			.take()
-			.or_else(|| {
-				// A screen restored from a snapshot may have the latest report but
-				// no events.
-				let value = variable(pane?, prompt_request::RESULT)?;
-				matching_report(value, &turn.submission.token)
-			})
-			.or_else(|| {
-				let live = pane.is_some_and(|p| {
-					!exited(p)
-						&& !p.hibernated
-						&& p.acp_session() == Some(turn.submission.session.as_str())
-						&& (turn.delivered
-							|| p.agent.prompt.as_ref().is_some_and(|p| {
-								p.request
-									.as_ref()
-									.is_some_and(|target| target.token == turn.submission.token)
-							}))
-				});
-				(!live).then(|| {
-					if turn.delivered {
-						Outcome::Failed { error: "The ACP chat ended before reporting a result".into() }
-					} else {
-						Outcome::Undelivered
-					}
-				})
-			});
+		let result = turn.report.take().or_else(|| turn.result(session, id));
 		if let Some(result) = result {
 			if matches!(result, Outcome::Undelivered)
 				&& turn.delivered

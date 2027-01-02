@@ -460,12 +460,13 @@ impl App {
 	fn start_agent_turn(&mut self, ui: &mut Ui, source: &str) {
 		self.transcript.agent_turn(source, now_ms());
 		self.prompts.turn = Some(Turn {
-			started:       Instant::now(),
-			age:           None,
-			stopping:      false,
-			preempted:     false,
-			agent:         true,
-			request_token: None,
+			started:          Instant::now(),
+			age:              None,
+			stopping:         false,
+			preempted:        false,
+			agent:            true,
+			request_token:    None,
+			request_reported: false,
 		});
 		ui.raw(osc::BUSY);
 	}

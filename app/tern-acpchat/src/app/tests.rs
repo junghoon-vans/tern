@@ -230,7 +230,8 @@ fn prompt_request_reports_its_own_reply_without_consuming_the_draft() {
 	chat.app.input(&mut chat.ui, input);
 	assert_eq!(chat.sent(1), ["session/prompt"]);
 	assert_eq!(chat.app.draft.composer.text, "unsent draft");
-	chat.submit("local follow-up", Delivery::Interrupt);
+	chat.submit("local follow-up", Delivery::FollowUp);
+	assert!(chat.reports.try_recv().is_err());
 	chat.stream("exact reply");
 	chat.answer(Some("plugin prompt"), Ok(json!({"stopReason": "end_turn"})));
 	chat.expect_prompt_result("abcdef0123456789abcdef0123456789", Outcome::Completed {
@@ -292,6 +293,89 @@ fn prompt_request_reports_its_own_reply_without_consuming_the_draft() {
 		.expect("event");
 	chat.app.input(&mut chat.ui, input);
 	chat.expect_prompt_result("abcdef0123456789abcdef0123456789", Outcome::Undelivered);
+}
+
+#[test]
+fn plugin_request_yields_to_human_steering_and_preemption() {
+	use crate::prompt_request::Outcome;
+	const TOKEN: &str = "abcdef0123456789abcdef0123456789";
+
+	let mut steer = Chat::agy();
+	steer.plugin_prompt(TOKEN);
+	steer.submit("human steer", Delivery::Interrupt);
+	steer.expect_prompt_result(TOKEN, Outcome::Cancelled);
+	assert_eq!(steer.prompted(2), ["plugin prompt", "human steer"]);
+	steer.answer(Some("plugin prompt"), Ok(json!({"stopReason": "end_turn"})));
+	steer.answer(None, Ok(json!({"stopReason": "end_turn"})));
+	assert!(steer.reports.try_recv().is_err());
+
+	let mut preempt = Chat::with(json!({"protocolVersion": 1}));
+	preempt.plugin_prompt(TOKEN);
+	preempt.submit("human prompt", Delivery::Interrupt);
+	preempt.expect_prompt_result(TOKEN, Outcome::Cancelled);
+	assert_eq!(preempt.sent(2), ["session/prompt", "session/cancel"]);
+	preempt.answer(Some("plugin prompt"), Ok(json!({"stopReason": "cancelled"})));
+	assert_eq!(preempt.prompted(2), ["plugin prompt", "human prompt"]);
+	assert!(preempt.reports.try_recv().is_err());
+}
+
+#[test]
+fn plugin_request_reports_session_replacement_and_agent_exit() {
+	use crate::prompt_request::Outcome;
+	const TOKEN: &str = "abcdef0123456789abcdef0123456789";
+
+	let mut replaced = Chat::with(json!({"protocolVersion": 1}));
+	replaced.plugin_prompt(TOKEN);
+	replaced.app.new_session();
+	replaced.reply(|p| matches!(p, Pending::New(..)), Ok(json!({"sessionId": "s2"})));
+	replaced.expect_prompt_result(TOKEN, Outcome::Failed {
+		error: "The ACP session was replaced".into(),
+	});
+	assert!(replaced.reports.try_recv().is_err());
+
+	let mut exited = Chat::with(json!({"protocolVersion": 1}));
+	exited.plugin_prompt(TOKEN);
+	exited
+		.app
+		.event(&mut exited.ui, Event::Closed { status: None, stderr: Vec::new() });
+	exited
+		.expect_prompt_result(TOKEN, Outcome::Failed { error: "The ACP agent disconnected".into() });
+	assert!(exited.reports.try_recv().is_err());
+}
+
+#[test]
+fn cancelled_plugin_request_is_not_resent_after_sign_in() {
+	use crate::prompt_request::Outcome;
+	const TOKEN: &str = "abcdef0123456789abcdef0123456789";
+
+	let mut refused = Chat::with(json!({"protocolVersion": 1}));
+	refused.plugin_prompt(TOKEN);
+	refused.answer(Some("plugin prompt"), Err(RpcError::new(-32000, "sign in required")));
+	refused.expect_prompt_result(TOKEN, Outcome::Failed { error: "sign in required".into() });
+	refused.sign_in();
+	assert!(!refused.app.prompting());
+	assert!(refused.app.sign_in.resend.is_none());
+
+	let mut chat = Chat::with(json!({"protocolVersion": 1}));
+	chat.plugin_prompt(TOKEN);
+	chat.app.cancel_turn(&mut chat.ui);
+	chat.expect_prompt_result(TOKEN, Outcome::Cancelled);
+	chat.answer(Some("plugin prompt"), Err(RpcError::new(-32000, "sign in required")));
+	chat.sign_in();
+	assert_eq!(chat.running(), None);
+	assert!(chat.app.prompts.queue.is_empty());
+	assert!(!chat.app.prompting());
+	assert!(chat.reports.try_recv().is_err());
+
+	let mut preempted = Chat::with(json!({"protocolVersion": 1}));
+	preempted.plugin_prompt(TOKEN);
+	preempted.submit("human prompt", Delivery::Interrupt);
+	preempted.expect_prompt_result(TOKEN, Outcome::Cancelled);
+	preempted.answer(Some("plugin prompt"), Err(RpcError::new(-32000, "sign in required")));
+	preempted.sign_in();
+	assert_eq!(preempted.prompted(2), ["plugin prompt", "human prompt"]);
+	assert!(preempted.app.sign_in.resend.is_none());
+	assert!(preempted.reports.try_recv().is_err());
 }
 
 #[test]
@@ -1222,6 +1306,26 @@ impl Chat {
 			serde_json::from_str(&report).expect("report");
 		assert_eq!(report.token, id);
 		assert_eq!(report.outcome, outcome);
+	}
+
+	fn plugin_prompt(&mut self, token: &str) {
+		self.app.render(&mut self.ui);
+		let event = json!({
+			"ev": crate::prompt_request::SEND, "sf": SURFACE,
+			"session": format!("{}:s1", self.app.launch.agent.id),
+			"token": token, "text": "plugin prompt",
+		});
+		self
+			.input
+			.send(format!("\x1b_tsp;e;{event}\x1b\\").into_bytes())
+			.expect("terminal");
+		let input = self
+			.ui
+			.tern
+			.next(Some(Duration::ZERO))
+			.expect("reading terminal")
+			.expect("event");
+		self.app.input(&mut self.ui, input);
 	}
 
 	/// The user runs `act` with `value` on node `id`, as Tern reports it.

@@ -322,16 +322,6 @@ impl App {
 		if self.command(ui, text) {
 			return;
 		}
-		let delivery = if self
-			.prompts
-			.turn
-			.as_ref()
-			.is_some_and(|turn| turn.request_token.is_some())
-		{
-			Delivery::FollowUp
-		} else {
-			delivery
-		};
 		let prompt = Queued {
 			text: text.to_owned(),
 			attachments: self.draft.composer.take_attachments(),
@@ -340,7 +330,10 @@ impl App {
 		};
 		let gate = Gate { held: prompt.held, ..self.gate() };
 		match gate.lane(delivery) {
-			Lane::Steer => self.steer(prompt),
+			Lane::Steer => {
+				self.report_running_prompt_request(ui, Outcome::Cancelled);
+				self.steer(prompt);
+			},
 			Lane::Interrupt => {
 				enqueue(&mut self.prompts.queue, prompt);
 				self.preempt_turn(ui);
@@ -628,6 +621,7 @@ impl App {
 			preempted: false,
 			agent: false,
 			request_token,
+			request_reported: false,
 		});
 		ui.raw(osc::BUSY);
 	}
@@ -638,7 +632,10 @@ impl App {
 		let turn = self.prompts.turn.take();
 		let preempted = turn.as_ref().is_some_and(|t| t.preempted);
 		let end = if preempted { preempted_end(end) } else { end };
-		if let Some(token) = turn.and_then(|t| t.request_token) {
+		if let Some(token) = turn
+			.filter(|t| !t.request_reported)
+			.and_then(|t| t.request_token)
+		{
 			let outcome = match &end {
 				End::Response(value)
 					if value.get("stopReason").and_then(serde_json::Value::as_str)
@@ -673,13 +670,16 @@ impl App {
 	}
 
 	pub(super) fn fail_prompt_request(&mut self, ui: &mut Ui, error: &str) {
-		if let Some(token) = self
-			.prompts
-			.turn
-			.as_mut()
-			.and_then(|turn| turn.request_token.take())
+		self.report_running_prompt_request(ui, Outcome::Failed { error: error.to_owned() });
+	}
+
+	fn report_running_prompt_request(&mut self, ui: &mut Ui, outcome: Outcome) {
+		if let Some(turn) = self.prompts.turn.as_mut()
+			&& !turn.request_reported
+			&& let Some(token) = &turn.request_token
 		{
-			report_prompt_result(ui, &token, Outcome::Failed { error: error.to_owned() });
+			report_prompt_result(ui, token, outcome);
+			turn.request_reported = true;
 		}
 	}
 
@@ -736,6 +736,7 @@ impl App {
 	/// Cancels the running turn (`session/cancel`); `preempted` suppresses the
 	/// interrupt error when the turn settles.
 	fn stop_turn(&mut self, ui: &mut Ui, preempted: bool) {
+		self.report_running_prompt_request(ui, Outcome::Cancelled);
 		let (Some(turn), Some(session)) = (&mut self.prompts.turn, self.session.id.clone()) else {
 			return;
 		};
