@@ -6,16 +6,16 @@
 //! for it.
 
 #[cfg(desktop)]
-mod tracked;
+mod requests;
 use std::path::PathBuf;
 
+#[cfg(desktop)]
+pub(crate) use requests::{RequestKey, Requests as AgentRequests};
 use serde_json::{Value as Json, json};
 use stencil_term::{
 	Screen, SurfaceId,
 	surface::{Document, Kind, Node, Surface, part},
 };
-#[cfg(desktop)]
-pub(crate) use tracked::{RequestKey, Turns as TrackedTurns};
 
 use crate::{
 	session::{
@@ -201,8 +201,8 @@ fn queue(app: &mut Tern, id: u64, prompt: String, carly: bool) {
 }
 
 #[derive(Clone)]
-struct TrackedSubmission {
-	id:       String,
+struct RequestTarget {
+	token:    String,
 	session:  String,
 	instance: u64,
 }
@@ -212,23 +212,23 @@ pub(crate) struct QueuedPrompt {
 	text:    String,
 	chat:    Option<ChatTarget>,
 	launch:  Option<(u64, u64)>,
-	tracked: Option<TrackedSubmission>,
+	request: Option<RequestTarget>,
 }
 
 impl QueuedPrompt {
 	/// Holds the first prompt of a newly launched agent until it identifies
 	/// itself.
 	pub(crate) const fn new(text: String) -> Self {
-		Self { text, chat: None, launch: None, tracked: None }
+		Self { text, chat: None, launch: None, request: None }
 	}
 
 	fn delivery(&mut self, pane: &Pane) -> Result<Option<Delivery>, DeliveryError> {
-		if let Some(track) = &self.tracked {
-			if track.instance != pane.terminal_instance() {
+		if let Some(request) = &self.request {
+			if request.instance != pane.terminal_instance() {
 				return Err(DeliveryError::ChatGone);
 			}
 			#[cfg(desktop)]
-			if tracked::session(pane) != Some(track.session.as_str()) {
+			if requests::session(pane) != Some(request.session.as_str()) {
 				return Err(DeliveryError::ChatGone);
 			}
 			if pane.working() {
@@ -245,7 +245,7 @@ impl QueuedPrompt {
 			self.chat = ChatTarget::capture(pane);
 		}
 		ready(pane, &self.text, self.chat.as_mut())?
-			.map(|delivery| delivery.for_turn(self.tracked.as_ref()))
+			.map(|delivery| delivery.for_request(self.request.as_ref()))
 			.transpose()
 	}
 
@@ -460,20 +460,19 @@ impl DraftTarget {
 }
 
 impl Delivery {
-	fn for_turn(self, track: Option<&TrackedSubmission>) -> Result<Self, DeliveryError> {
-		let Some(track) = track else {
+	fn for_request(self, request: Option<&RequestTarget>) -> Result<Self, DeliveryError> {
+		let Some(request) = request else {
 			return Ok(self);
 		};
-		let Self::Native(mut event) = self else {
+		let Self::Native(Json::Object(mut event)) = self else {
 			return Err(DeliveryError::ChatGone);
 		};
 		#[cfg(desktop)]
-		{
-			event["ev"] = json!(tern_acpchat::tracked::SEND);
-		}
-		event["session"] = json!(track.session);
-		event["turn_id"] = json!(track.id);
-		Ok(Self::Native(event))
+		event.insert("ev".into(), json!(tern_acpchat::prompt_request::SEND));
+		event.remove("id");
+		event.insert("session".into(), json!(request.session));
+		event.insert("token".into(), json!(request.token));
+		Ok(Self::Native(Json::Object(event)))
 	}
 }
 
@@ -593,14 +592,14 @@ pub fn poll(session: &mut Session) -> bool {
 		match prompt.delivery(pane) {
 			Ok(Some(delivery)) => {
 				#[cfg(desktop)]
-				if prompt.tracked.is_some() {
-					session.tracked_turns.delivered(pane.id);
+				if prompt.request.is_some() {
+					session.requests.delivered(pane.id);
 				}
 				type_prompt(pane, &prompt.text, delivery);
 				changed = true;
 			},
 			Err(error) => {
-				if prompt.tracked.is_none() && matches!(error, DeliveryError::Unsupported(_)) {
+				if prompt.request.is_none() && matches!(error, DeliveryError::Unsupported(_)) {
 					pane.agent.prompt = Some(prompt);
 				}
 				pane.agent.error = Some(error.message());
@@ -613,7 +612,7 @@ pub fn poll(session: &mut Session) -> bool {
 	}
 	#[cfg(desktop)]
 	{
-		changed |= tracked::poll(session);
+		changed |= requests::poll(session);
 	}
 	changed
 }
@@ -665,7 +664,7 @@ fn admit(
 	id: Option<u64>,
 	prompt: &str,
 	carly: bool,
-	track: Option<&TrackedSubmission>,
+	request: Option<&RequestTarget>,
 ) -> Result<Admission, String> {
 	if prompt.trim().is_empty() {
 		return Err(
@@ -691,17 +690,23 @@ fn admit(
 	if pane.agent.prompt.is_some() || pane.agent.pending {
 		return Ok(Admission::Busy);
 	}
-	let delivery = if track.is_some() && pane.working() {
+	let delivery = if request.is_some() && pane.working() {
 		None
 	} else {
 		ready(pane, prompt, None).map_err(DeliveryError::message)?
 	};
 	let admission = if let Some(delivery) = delivery {
-		type_prompt(pane, prompt, delivery.for_turn(track).map_err(DeliveryError::message)?);
+		type_prompt(
+			pane,
+			prompt,
+			delivery
+				.for_request(request)
+				.map_err(DeliveryError::message)?,
+		);
 		Admission::Accepted
 	} else {
 		let mut queued = QueuedPrompt::new(prompt.to_owned());
-		queued.tracked = track.cloned();
+		queued.request = request.cloned();
 		queued.chat = ChatTarget::capture(pane);
 		if queued.chat.is_none() && pane.agent.command.is_none() {
 			queued.launch = Some((pane.terminal_instance(), pane.commands.generation));
@@ -755,7 +760,7 @@ pub fn try_ask(
 
 /// Admits an idempotent prompt in a native ACP chat.
 #[cfg(desktop)]
-pub(crate) use tracked::submit_request;
+pub(crate) use requests::submit_request;
 
 /// Interrupts agent `id`'s current turn and leaves its block open.
 ///

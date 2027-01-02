@@ -32,11 +32,12 @@ mod overlays {
 mod paste;
 mod picks;
 mod prompt;
+/// Prompt requests and results exchanged between the Tern window and an ACP
+/// chat.
+pub mod prompt_request;
 pub mod quota;
 mod search;
 mod sessions;
-/// The tracked prompt exchange between the Tern window and an ACP chat.
-pub mod tracked;
 mod transcript;
 mod view;
 

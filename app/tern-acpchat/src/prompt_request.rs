@@ -3,18 +3,18 @@
 use std::io::{self, Write};
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
-/// Native ACP chat advertises tracked submission on the current terminal.
-pub const CAPABILITY: &str = "tern_acp_tracked_prompts";
-/// The TSP event that submits a tracked prompt instead of a composer draft.
-pub const SEND: &str = "tern_acp_tracked_send";
-/// Tracked completion reports. Each update carries the submitting window's
-/// token.
-pub const RESULT: &str = "tern_acp_tracked_result";
+/// A native ACP chat supports prompt requests on this terminal.
+pub const CAPABILITY: &str = "tern_acp_prompt_requests";
+/// The event that submits a prompt without taking the composer's draft.
+pub const SEND: &str = "tern_acp_prompt_request";
+/// Prompt results. Each report carries the submitting window's token.
+pub const RESULT: &str = "tern_acp_prompt_result";
 
 /// Whether the JSON prompt fits in a host-to-chat event before queueing it.
 pub fn prompt_fits(text: &str) -> bool {
-	// The fixed ACP surface and composer IDs, session reference, token and
+	// The fixed ACP surface ID, session reference, token and
 	// TSP framing (including ConPTY's OSC prefix) together fit in 1 KiB.
 	const TEXT_LIMIT: usize = tern_sdk::input::MAX_MESSAGE - 1024;
 
@@ -46,14 +46,23 @@ pub fn prompt_fits(text: &str) -> bool {
 }
 
 /// The prompt and the exact conversation that may receive it.
-#[derive(Deserialize, Serialize)]
-pub struct Submit {
-	/// An opaque id allocated by the window before admission.
-	pub turn_id: String,
+pub(crate) struct Submit<'a> {
+	/// An opaque token allocated by the window before admission.
+	pub(crate) token:   &'a str,
 	/// The ACP `<agent>:<session>` reference.
-	pub session: String,
+	pub(crate) session: &'a str,
 	/// Text submitted without taking the interactive composer's draft.
-	pub text:    String,
+	pub(crate) text:    &'a str,
+}
+
+impl<'a> Submit<'a> {
+	pub(crate) fn from_event(event: &'a Map<String, Value>) -> Option<Self> {
+		Some(Self {
+			token:   event.get("token")?.as_str()?,
+			session: event.get("session")?.as_str()?,
+			text:    event.get("text")?.as_str()?,
+		})
+	}
 }
 
 /// How the exact prompt ended, without falling back to pane state.
@@ -80,8 +89,8 @@ pub enum Outcome {
 /// A report carries the id even when the prompt never reached the agent.
 #[derive(Deserialize, Serialize)]
 pub struct Finished<'a> {
-	/// The opaque id from the window.
-	pub turn_id: &'a str,
+	/// The opaque token from the window.
+	pub token:   &'a str,
 	/// How the turn ended.
 	#[serde(flatten)]
 	pub outcome: Outcome,

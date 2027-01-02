@@ -477,9 +477,9 @@ impl Session {
 					},
 					#[cfg(desktop)]
 					ShellEvent::Other(Event::UserVar { name, value: Some(value) })
-						if name == tern_acpchat::tracked::RESULT =>
+						if name == tern_acpchat::prompt_request::RESULT =>
 					{
-						self.tracked_turns.read_report(pane.id, instance, &value);
+						self.requests.read_report(pane.id, instance, &value);
 					},
 					ShellEvent::CloseNotification(_)
 					| ShellEvent::SurfaceChanged(_)

@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde_json::{Value, json};
-use tern_acpchat::tracked::{self, Outcome};
+use tern_acpchat::prompt_request::{self, Outcome};
 
-use super::{super::Caller, Admission, TrackedSubmission, admit, exited};
+use super::{super::Caller, Admission, RequestTarget, admit, exited};
 use crate::{
 	session::{Pane, Session},
 	view::Tern,
@@ -42,21 +42,21 @@ struct Request {
 
 struct Active {
 	request:    Request,
-	submission: TrackedSubmission,
+	submission: RequestTarget,
 	delivered:  bool,
 	report:     Option<Outcome>,
 }
 
-/// A pane owns at most one tracked prompt; results outlive their panes.
+/// A pane owns at most one active request. Results outlive their panes.
 #[derive(Default)]
-pub(crate) struct Turns {
+pub(crate) struct Requests {
 	active:   BTreeMap<u64, Active>,
 	finished: VecDeque<(Request, Outcome)>,
 	// A result can expire without making it safe to run the request again.
 	expired:  BTreeSet<RequestKey>,
 }
 
-impl Turns {
+impl Requests {
 	fn request(&self, key: &RequestKey) -> Option<(&Request, Option<&Outcome>)> {
 		if let Some((request, outcome)) = self.finished.iter().find(|(r, _)| r.key == *key) {
 			return Some((request, Some(outcome)));
@@ -79,7 +79,7 @@ impl Turns {
 			&& turn.submission.instance == instance
 			&& turn.report.is_none()
 		{
-			turn.report = matching_report(value, &turn.submission.id);
+			turn.report = matching_report(value, &turn.submission.token);
 		}
 	}
 
@@ -91,8 +91,8 @@ impl Turns {
 }
 
 fn matching_report(value: &str, token: &str) -> Option<Outcome> {
-	let report = serde_json::from_str::<tracked::Finished<'_>>(value).ok()?;
-	(report.turn_id == token).then_some(report.outcome)
+	let report = serde_json::from_str::<prompt_request::Finished<'_>>(value).ok()?;
+	(report.token == token).then_some(report.outcome)
 }
 
 fn variable<'a>(pane: &'a Pane, name: &str) -> Option<&'a str> {
@@ -109,7 +109,7 @@ fn variable<'a>(pane: &'a Pane, name: &str) -> Option<&'a str> {
 pub(super) fn session(pane: &Pane) -> Option<&str> {
 	pane
 		.acp_session()
-		.filter(|_| !pane.hibernated && variable(pane, tracked::CAPABILITY) == Some("1"))
+		.filter(|_| !pane.hibernated && variable(pane, prompt_request::CAPABILITY) == Some("1"))
 }
 
 pub(crate) fn submit_request(
@@ -119,10 +119,10 @@ pub(crate) fn submit_request(
 	carly: bool,
 	key: RequestKey,
 ) -> Result<Admission, String> {
-	if app.session.tracked_turns.expired.contains(&key) {
+	if app.session.requests.expired.contains(&key) {
 		return Err("Agent request ID expired; the request was not resent".into());
 	}
-	if let Some((request, _)) = app.session.tracked_turns.request(&key) {
+	if let Some((request, _)) = app.session.requests.request(&key) {
 		if request.pane != id || request.prompt != prompt {
 			return Err("Agent request ID already belongs to a different pane or prompt".into());
 		}
@@ -148,16 +148,16 @@ pub(crate) fn submit_request(
 	if prompt.trim_start().starts_with('/') {
 		return Ok(Admission::Unsupported);
 	}
-	if !tracked::prompt_fits(prompt) {
+	if !prompt_request::prompt_fits(prompt) {
 		return Err("Agent prompt is too large for the native ACP transport".into());
 	}
-	if app.session.tracked_turns.active.contains_key(&id) {
+	if app.session.requests.active.contains_key(&id) {
 		return Ok(Admission::Busy);
 	}
 	let mut bytes = [0; 16];
 	getrandom::fill(&mut bytes).map_err(|error| error.to_string())?;
-	let submission = TrackedSubmission {
-		id:       format!("{:032x}", u128::from_le_bytes(bytes)),
+	let submission = RequestTarget {
+		token:    format!("{:032x}", u128::from_le_bytes(bytes)),
 		session:  session.to_owned(),
 		instance: pane.terminal_instance(),
 	};
@@ -165,7 +165,7 @@ pub(crate) fn submit_request(
 	let delivered = matches!(admission, Admission::Accepted);
 	if matches!(admission, Admission::Accepted | Admission::Queued) {
 		let request = Request { key, pane: id, prompt: prompt.to_owned(), admission };
-		app.session.tracked_turns.active.insert(id, Active {
+		app.session.requests.active.insert(id, Active {
 			request,
 			submission,
 			delivered,
@@ -176,13 +176,12 @@ pub(crate) fn submit_request(
 }
 
 pub(super) fn poll(session: &mut Session) -> bool {
-	if session.tracked_turns.active.is_empty() {
+	if session.requests.active.is_empty() {
 		return false;
 	}
-	let mut turns = std::mem::take(&mut session.tracked_turns);
-	let mut changed = false;
+	let mut requests = std::mem::take(&mut session.requests);
 	let mut completed = Vec::new();
-	for (&id, turn) in &mut turns.active {
+	for (&id, turn) in &mut requests.active {
 		let pane = session
 			.pane(id)
 			.filter(|p| p.terminal_instance() == turn.submission.instance);
@@ -192,8 +191,8 @@ pub(super) fn poll(session: &mut Session) -> bool {
 			.or_else(|| {
 				// A screen restored from a snapshot may have the latest report but
 				// no events.
-				let value = variable(pane?, tracked::RESULT)?;
-				matching_report(value, &turn.submission.id)
+				let value = variable(pane?, prompt_request::RESULT)?;
+				matching_report(value, &turn.submission.token)
 			})
 			.or_else(|| {
 				let live = pane.is_some_and(|p| {
@@ -202,9 +201,9 @@ pub(super) fn poll(session: &mut Session) -> bool {
 						&& p.acp_session() == Some(turn.submission.session.as_str())
 						&& (turn.delivered
 							|| p.agent.prompt.as_ref().is_some_and(|p| {
-								p.tracked
+								p.request
 									.as_ref()
-									.is_some_and(|t| t.id == turn.submission.id)
+									.is_some_and(|target| target.token == turn.submission.token)
 							}))
 				});
 				(!live).then(|| {
@@ -224,19 +223,22 @@ pub(super) fn poll(session: &mut Session) -> bool {
 			{
 				pane.agent.pending = false;
 			}
-			changed = true;
 			completed.push((id, result));
 		}
 	}
+	let changed = !completed.is_empty();
 	for (id, outcome) in completed {
-		if turns.finished.len() == RETAINED
-			&& let Some((old, _)) = turns.finished.pop_front()
+		if requests.finished.len() == RETAINED
+			&& let Some((old, _)) = requests.finished.pop_front()
 		{
-			turns.expired.insert(old.key);
+			requests.expired.insert(old.key);
 		}
-		let turn = turns.active.remove(&id).expect("finished active request");
-		turns.finished.push_back((turn.request, outcome));
+		let turn = requests
+			.active
+			.remove(&id)
+			.expect("finished active request");
+		requests.finished.push_back((turn.request, outcome));
 	}
-	session.tracked_turns = turns;
+	session.requests = requests;
 	changed
 }

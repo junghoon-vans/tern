@@ -208,14 +208,14 @@ fn enter_interrupts_a_running_turn_and_a_follow_up_waits_for_it() {
 }
 
 #[test]
-fn tracked_prompt_reports_its_own_reply_without_consuming_the_draft() {
-	use crate::tracked::Outcome;
+fn prompt_request_reports_its_own_reply_without_consuming_the_draft() {
+	use crate::prompt_request::Outcome;
 	let mut chat = Chat::agy();
 	chat.app.draft.composer.set("unsent draft", None);
 	chat.app.render(&mut chat.ui);
 	let event = json!({
-		"ev": crate::tracked::SEND, "sf": SURFACE, "id": "dock.composer.editor.line.input",
-		"session": "agy:s1", "turn_id": "abcdef0123456789abcdef0123456789", "text": "tracked",
+		"ev": crate::prompt_request::SEND, "sf": SURFACE,
+		"session": "agy:s1", "token": "abcdef0123456789abcdef0123456789", "text": "plugin prompt",
 	});
 	chat
 		.input
@@ -232,8 +232,8 @@ fn tracked_prompt_reports_its_own_reply_without_consuming_the_draft() {
 	assert_eq!(chat.app.draft.composer.text, "unsent draft");
 	chat.submit("local follow-up", Delivery::Interrupt);
 	chat.stream("exact reply");
-	chat.answer(Some("tracked"), Ok(json!({"stopReason": "end_turn"})));
-	chat.expect_tracked("abcdef0123456789abcdef0123456789", Outcome::Completed {
+	chat.answer(Some("plugin prompt"), Ok(json!({"stopReason": "end_turn"})));
+	chat.expect_prompt_result("abcdef0123456789abcdef0123456789", Outcome::Completed {
 		reply: Some("exact reply".into()),
 	});
 	assert_eq!(chat.sent(2), ["session/prompt"; 2]);
@@ -261,7 +261,7 @@ fn tracked_prompt_reports_its_own_reply_without_consuming_the_draft() {
 	.enumerate()
 	{
 		let mut event = event.clone();
-		event["turn_id"] = json!(id);
+		event["token"] = json!(id);
 		chat
 			.input
 			.send(format!("\x1b_tsp;e;{event}\x1b\\").into_bytes())
@@ -275,8 +275,8 @@ fn tracked_prompt_reports_its_own_reply_without_consuming_the_draft() {
 		chat.app.input(&mut chat.ui, input);
 		let count = offset + 3;
 		assert_eq!(chat.sent(count), vec!["session/prompt"; count]);
-		chat.answer(Some("tracked"), reply);
-		chat.expect_tracked(id, outcome);
+		chat.answer(Some("plugin prompt"), reply);
+		chat.expect_prompt_result(id, outcome);
 	}
 	let mut event = event;
 	event["session"] = json!("agy:replaced");
@@ -291,7 +291,7 @@ fn tracked_prompt_reports_its_own_reply_without_consuming_the_draft() {
 		.expect("reading terminal")
 		.expect("event");
 	chat.app.input(&mut chat.ui, input);
-	chat.expect_tracked("abcdef0123456789abcdef0123456789", Outcome::Undelivered);
+	chat.expect_prompt_result("abcdef0123456789abcdef0123456789", Outcome::Undelivered);
 }
 
 #[test]
@@ -1006,7 +1006,7 @@ fn a_subagents_pictures_upload_once_it_opens_the_latest_first() {
 /// The reply that opens a TSP session.
 const HELLO: &[u8] = b"\x1b_tsp;r;{\"r\":\"hello\",\"v\":1,\"credits\":2}\x1b\\";
 
-/// A terminal that reads what the test queues and records tracked turn reports.
+/// A terminal that reads queued input and records prompt results.
 struct Scripted {
 	input:   flume::Receiver<Vec<u8>>,
 	reports: flume::Sender<String>,
@@ -1016,7 +1016,9 @@ impl tern_sdk::term::Terminal for Scripted {
 	fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
 		use stencil_encoding::base64::{Engine as _, STANDARD};
 		if let Some(value) = bytes
-			.strip_prefix(format!("\x1b]1337;SetUserVar={}=", crate::tracked::RESULT).as_bytes())
+			.strip_prefix(
+				format!("\x1b]1337;SetUserVar={}=", crate::prompt_request::RESULT).as_bytes(),
+			)
 			.and_then(|s| s.strip_suffix(b"\x07"))
 		{
 			let decoded = STANDARD.decode(value).expect("base64 report");
@@ -1214,10 +1216,11 @@ impl Chat {
 		Self { app, ui, input, reports, wakes, _watch: watch, _cwd: cwd }
 	}
 
-	fn expect_tracked(&self, id: &str, outcome: crate::tracked::Outcome) {
-		let report = self.reports.try_recv().expect("a tracked report");
-		let report: crate::tracked::Finished<'_> = serde_json::from_str(&report).expect("report");
-		assert_eq!(report.turn_id, id);
+	fn expect_prompt_result(&self, id: &str, outcome: crate::prompt_request::Outcome) {
+		let report = self.reports.try_recv().expect("a prompt result");
+		let report: crate::prompt_request::Finished<'_> =
+			serde_json::from_str(&report).expect("report");
+		assert_eq!(report.token, id);
 		assert_eq!(report.outcome, outcome);
 	}
 

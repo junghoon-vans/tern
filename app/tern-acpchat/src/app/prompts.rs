@@ -20,7 +20,7 @@ use crate::{
 	composer::Attachment,
 	model::{self, Entry, Tone, User},
 	osc, prompt,
-	tracked::{self, Outcome},
+	prompt_request::{self, Outcome},
 	transcript::{Carry, End, now_ms},
 	view::dock::{Delivery, Queued},
 };
@@ -48,16 +48,16 @@ impl Steer {
 	}
 }
 
-fn report_tracked(ui: &mut Ui, turn_id: &str, outcome: Outcome) {
-	let mut report = tracked::Finished { turn_id, outcome };
-	let mut value = serde_json::to_string(&report).expect("tracked result is serializable");
+fn report_prompt_result(ui: &mut Ui, token: &str, outcome: Outcome) {
+	let mut report = prompt_request::Finished { token, outcome };
+	let mut value = serde_json::to_string(&report).expect("prompt result is serializable");
 	// The terminal parser allows a 256 KiB control string including base64.
 	if value.len() > 128 * 1024 {
 		report.outcome =
-			Outcome::Failed { error: "Tracked response exceeds the terminal report limit".into() };
-		value = serde_json::to_string(&report).expect("tracked result is serializable");
+			Outcome::Failed { error: "Prompt response exceeds the terminal report limit".into() };
+		value = serde_json::to_string(&report).expect("prompt result is serializable");
 	}
-	ui.raw(&osc::user_var(tracked::RESULT, &value));
+	ui.raw(&osc::user_var(prompt_request::RESULT, &value));
 }
 
 /// How many queued prompts go before the follow-ups.
@@ -326,7 +326,7 @@ impl App {
 			.prompts
 			.turn
 			.as_ref()
-			.is_some_and(|turn| turn.tracked.is_some())
+			.is_some_and(|turn| turn.request_token.is_some())
 		{
 			Delivery::FollowUp
 		} else {
@@ -346,13 +346,12 @@ impl App {
 				self.preempt_turn(ui);
 			},
 			Lane::Queue => enqueue(&mut self.prompts.queue, prompt),
-			Lane::Prompt => self.prompt(ui, prompt),
+			Lane::Prompt => self.prompt(ui, prompt, None),
 		}
 	}
 
-	pub(super) fn submit_tracked(&mut self, ui: &mut Ui, submit: tracked::Submit) {
-		if submit.turn_id.len() != 32 || !submit.turn_id.bytes().all(|byte| byte.is_ascii_hexdigit())
-		{
+	pub(super) fn submit_prompt_request(&mut self, ui: &mut Ui, submit: prompt_request::Submit<'_>) {
+		if submit.token.len() != 32 || !submit.token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
 			return;
 		}
 		let matches_session = self.session.id.as_ref().is_some_and(|id| {
@@ -365,7 +364,6 @@ impl App {
 		});
 		let text = submit.text.trim();
 		if !matches_session
-			|| self.agent.client.is_none()
 			|| self.sign_in.signed_out
 			|| !self.gate().drains()
 			|| !self.prompts.queue.is_empty()
@@ -374,10 +372,10 @@ impl App {
 			|| text.is_empty()
 			|| text.starts_with('/')
 		{
-			report_tracked(ui, &submit.turn_id, Outcome::Undelivered);
+			report_prompt_result(ui, submit.token, Outcome::Undelivered);
 			return;
 		}
-		self.prompt_with_tracking(
+		self.prompt(
 			ui,
 			Queued {
 				text:        text.to_owned(),
@@ -385,7 +383,7 @@ impl App {
 				delivery:    Delivery::FollowUp,
 				held:        false,
 			},
-			Some(submit.turn_id),
+			Some(submit.token.to_owned()),
 		);
 	}
 
@@ -592,21 +590,17 @@ impl App {
 	}
 
 	/// Sends `prompt` as `session/prompt`.
-	fn prompt(&mut self, ui: &mut Ui, prompt: Queued) {
-		self.prompt_with_tracking(ui, prompt, None);
-	}
-
-	fn prompt_with_tracking(&mut self, ui: &mut Ui, prompt: Queued, tracked: Option<String>) {
+	fn prompt(&mut self, ui: &mut Ui, prompt: Queued, request_token: Option<String>) {
 		let Some(session) = self.session.id.clone() else {
-			if let Some(id) = tracked {
-				report_tracked(ui, &id, Outcome::Undelivered);
+			if let Some(token) = request_token {
+				report_prompt_result(ui, &token, Outcome::Undelivered);
 			}
 			return;
 		};
 		let mut built = self.build(&prompt.text, prompt.attachments);
 		if built.blocks.is_empty() {
-			if let Some(id) = tracked {
-				report_tracked(ui, &id, Outcome::Undelivered);
+			if let Some(token) = request_token {
+				report_prompt_result(ui, &token, Outcome::Undelivered);
 			}
 			return;
 		}
@@ -633,7 +627,7 @@ impl App {
 			stopping: false,
 			preempted: false,
 			agent: false,
-			tracked,
+			request_token,
 		});
 		ui.raw(osc::BUSY);
 	}
@@ -644,7 +638,7 @@ impl App {
 		let turn = self.prompts.turn.take();
 		let preempted = turn.as_ref().is_some_and(|t| t.preempted);
 		let end = if preempted { preempted_end(end) } else { end };
-		if let Some(id) = turn.and_then(|t| t.tracked) {
+		if let Some(token) = turn.and_then(|t| t.request_token) {
 			let outcome = match &end {
 				End::Response(value)
 					if value.get("stopReason").and_then(serde_json::Value::as_str)
@@ -658,7 +652,7 @@ impl App {
 				End::Failed { message, .. } => Outcome::Failed { error: message.clone() },
 				End::Interrupted | End::Preempted(_) => Outcome::Cancelled,
 			};
-			report_tracked(ui, &id, outcome);
+			report_prompt_result(ui, &token, outcome);
 		}
 		let answered = matches!(end, End::Response(_));
 		self.status.settled = Some(settled_of(&end));
@@ -678,14 +672,14 @@ impl App {
 		self.drain_queue(ui);
 	}
 
-	pub(super) fn abandon_tracked(&mut self, ui: &mut Ui, error: &str) {
-		if let Some(id) = self
+	pub(super) fn fail_prompt_request(&mut self, ui: &mut Ui, error: &str) {
+		if let Some(token) = self
 			.prompts
 			.turn
 			.as_mut()
-			.and_then(|turn| turn.tracked.take())
+			.and_then(|turn| turn.request_token.take())
 		{
-			report_tracked(ui, &id, Outcome::Failed { error: error.to_owned() });
+			report_prompt_result(ui, &token, Outcome::Failed { error: error.to_owned() });
 		}
 	}
 
@@ -696,7 +690,7 @@ impl App {
 		while self.gate().drains() && !self.prompts.queue.is_empty() {
 			let next = self.prompts.queue.remove(0);
 			if !self.command(ui, &next.text) {
-				self.prompt(ui, next);
+				self.prompt(ui, next, None);
 			}
 		}
 	}

@@ -132,7 +132,7 @@ impl App {
 							// A cancelled turn's answer may arrive after session/new.
 							// It cannot end a turn in the replacement session.
 							self.forget(|p| matches!(p, Pending::Prompt(_) | Pending::Steer));
-							self.abandon_tracked(ui, "The ACP session was replaced");
+							self.fail_prompt_request(ui, "The ACP session was replaced");
 							if self.prompts.turn.take().is_some() {
 								ui.raw(osc::IDLE);
 							}
@@ -436,7 +436,7 @@ impl App {
 						.prompts
 						.turn
 						.as_ref()
-						.is_some_and(|turn| turn.tracked.is_some()) =>
+						.is_some_and(|turn| turn.request_token.is_some()) =>
 			{
 				self.transcript.retract();
 				self.prompts.turn = None;

@@ -1342,7 +1342,7 @@ export type AgentAskResult = {
 	status: "accepted" | "queued" | "busy" | "exited",
 }
 
---- The outcome of one tracked prompt in a native ACP chat.
+--- The outcome of a prompt submitted with request_id to a native ACP chat.
 export type AgentRequestResult =
 	{ status: "completed", reply: string? }
 	| { status: "failed", error: string }

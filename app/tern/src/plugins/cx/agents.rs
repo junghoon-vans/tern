@@ -526,7 +526,7 @@ fn wait_method<'a, M: UserDataMethods<AgentsCx<'a>>>(methods: &mut M) {
 					&mut app,
 					"agent_wait",
 					Some(agent_deadline(timeout)?),
-					move |app, _| match app.session.tracked_turns.result(&key, pane) {
+					move |app, _| match app.session.requests.result(&key, pane) {
 						Some(Some(result)) => Some(Ok(result)),
 						Some(None) => None,
 						None => Some(Err("Unknown or expired agent request for this pane".into())),
@@ -1452,7 +1452,7 @@ pub(crate) mod tests {
 	#[test]
 	fn agents_request_ids_prevent_resends_and_wait_for_their_own_result() {
 		use stencil_encoding::base64::{Engine as _, STANDARD};
-		use tern_acpchat::tracked;
+		use tern_acpchat::prompt_request;
 
 		let (_dir, vm) = agent_vm();
 		let lua = vm.lua();
@@ -1483,7 +1483,7 @@ pub(crate) mod tests {
 		);
 		assert!(input.lock().is_empty());
 		report(&mut app.session, "tern_acp_session", "agy:session");
-		report(&mut app.session, tracked::CAPABILITY, "1");
+		report(&mut app.session, prompt_request::CAPABILITY, "1");
 		run(
 			&mut app,
 			"assert(select('#', cx.agents:ask(pane, 'hello', opts)) == 0)
@@ -1521,8 +1521,8 @@ pub(crate) mod tests {
 			.and_then(|s| s.strip_suffix(b"\x1b\\"))
 			.expect("one TSP event");
 		let payload: Json = serde_json::from_slice(body).expect("one JSON event");
-		let id = payload["turn_id"].as_str().expect("transport correlation");
-		assert_eq!(payload["ev"], tracked::SEND);
+		let token = payload["token"].as_str().expect("transport correlation");
+		assert_eq!(payload["ev"], prompt_request::SEND);
 		assert_eq!(payload["text"], "hello");
 		assert_eq!(payload["session"], "agy:session");
 		run(
@@ -1534,20 +1534,20 @@ pub(crate) mod tests {
 
 		report(
 			&mut app.session,
-			tracked::RESULT,
-			r#"{"turn_id":"another","status":"completed","reply":"not ours"}"#,
+			prompt_request::RESULT,
+			r#"{"token":"another","status":"completed","reply":"not ours"}"#,
 		);
 		poll(&mut app.session);
 		crate::plugins::pending::poll(&mut app);
 		assert!(vm.outcome(waiter("waiting")).is_none());
 
-		let result = json!({"turn_id": id, "status": "completed", "reply": "exact reply"});
-		report(&mut app.session, tracked::RESULT, &result.to_string());
+		let result = json!({"token": token, "status": "completed", "reply": "exact reply"});
+		report(&mut app.session, prompt_request::RESULT, &result.to_string());
 		// Another window's completion can land in the same terminal batch.
 		report(
 			&mut app.session,
-			tracked::RESULT,
-			r#"{"turn_id":"another","status":"completed","reply":"not ours"}"#,
+			prompt_request::RESULT,
+			r#"{"token":"another","status":"completed","reply":"not ours"}"#,
 		);
 		app.session.poll();
 		crate::plugins::pending::poll(&mut app);
@@ -1580,7 +1580,9 @@ pub(crate) mod tests {
 			.session
 			.new_agent(PathBuf::from("/tmp"), "agy".into(), None);
 		let input = fixture_features(&mut app.session, pane, &["send"], false);
-		feed(&mut app.session, pane, b"\x1b]1337;SetUserVar=tern_acp_session=YWd5OnNlc3Npb24=\x07\x1b]1337;SetUserVar=tern_acp_tracked_prompts=MQ==\x07");
+		feed(&mut app.session, pane, b"\x1b]1337;SetUserVar=tern_acp_session=YWd5OnNlc3Npb24=\x07");
+		let name = tern_acpchat::prompt_request::CAPABILITY;
+		feed(&mut app.session, pane, format!("\x1b]1337;SetUserVar={name}=MQ==\x07").as_bytes());
 		lua.globals().set("pane", lua_id(pane)).expect("pane");
 		agent_lua(
 			&lua,
